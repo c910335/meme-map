@@ -303,7 +303,7 @@ export const MEMES_DATA: MemeItem[] = [
       "sourceUrl": "https://www.youtube.com/watch?v=Nq59msefFG8",
       "sourceLabel": "國教院性平教材：《如果早知道男生也會被性侵》完整版",
       "popularityScore": 100,
-      "gmapQuery": "基隆市中正區觀海街1號"
+      "gmapQuery": "山海觀 基隆市中正區觀海街1號"
     },
     {
       "id": "over-my-dead-body",
