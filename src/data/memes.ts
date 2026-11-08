@@ -303,7 +303,7 @@ export const MEMES_DATA: MemeItem[] = [
       "sourceUrl": "https://www.youtube.com/watch?v=Nq59msefFG8",
       "sourceLabel": "國教院性平教材：《如果早知道男生也會被性侵》完整版",
       "popularityScore": 100,
-      "gmapQuery": "基隆市山海觀社區"
+      "gmapQuery": "基隆市中正區觀海街1號"
     },
     {
       "id": "over-my-dead-body",
@@ -410,7 +410,7 @@ export const MEMES_DATA: MemeItem[] = [
       "sourceUrl": "https://www.youtube.com/watch?v=FfONUr1tDOc",
       "sourceLabel": "三立新聞：開山里在哪？全台登革熱警報鬧烏龍",
       "popularityScore": 96,
-      "gmapQuery": "大埔福德祠"
+      "gmapQuery": "六合境大埔福德祠"
     },
     {
       "id": "huang-jie-eye-roll",
@@ -1145,7 +1145,7 @@ export const MEMES_DATA: MemeItem[] = [
       ],
       "quotes": [
         "你要不要吃哈…哈密瓜？",
-        "哈密瓜有一種哈味！",
+        "蝦米哈啦？我問你啦，要不要吃？",
         "不要啦！拿走啦！"
       ],
       "description": "約2016年間在台灣網路爆紅的殿堂級魔性短片。嘉義市私立興華中學學生廷廷（Perry）在學校宿舍房間內與室友嬉鬧，隨手拿起一顆哈密瓜，用極度微妙、斷續且眼神渙散的口吻對著鏡頭問道「你要不要吃哈…哈密瓜？」，並伴隨怪異的手勢將哈密瓜隨性遞丟給室友。這段完全毫無邏輯、充滿日常屁孩喜感的對話上傳後瞬間引爆全網狂熱轉載，衍生出全字幕版、鋼琴配樂版與各式Remix電音舞曲，知名樂團「告五人」更曾創作同名歌曲〈你要不要吃哈密瓜〉。",
