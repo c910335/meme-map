@@ -16,6 +16,7 @@ dist-ssr
 # Scratch and test files
 scratch/
 .venv/
+.agents/
 verification_screenshot.png
 scratch_gmap_audit_results.json
 test_council.mjs

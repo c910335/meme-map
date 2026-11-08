@@ -95,7 +95,7 @@ npm run build
 ### 5. 執行自動化測試
 ```bash
 npm run test:e2e    # 執行 Playwright 全功能端對端測試（UI/地圖/雷達/Modal）
-npm run test:gmap   # 執行 Google Maps 全量 45 筆單一卡片無頭實測
+npm run test:gmap   # 執行 Google Maps 全量 46 筆單一卡片無頭實測
 ```
 
 ---
