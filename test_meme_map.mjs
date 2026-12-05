@@ -1,244 +1,393 @@
 import { chromium } from 'playwright';
+import { spawn } from 'child_process';
+import path from 'path';
+
+const DEFAULT_PORT = 4173;
+const TARGET_URL = process.env.TEST_URL || `http://127.0.0.1:${DEFAULT_PORT}/`;
+
+async function waitForServer(url, timeoutMs = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return true;
+    } catch {
+      // keep waiting
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+
+async function ensureServer() {
+  if (await waitForServer(TARGET_URL, 1500)) {
+    return { server: null, url: TARGET_URL };
+  }
+  console.log(`🔧 Starting Vite preview server on ${TARGET_URL} ...`);
+  const viteBin = path.resolve('./node_modules/.bin/vite');
+  const server = spawn(viteBin, ['preview', '--host', '127.0.0.1', '--port', String(DEFAULT_PORT)], {
+    stdio: 'pipe',
+  });
+  const ready = await waitForServer(TARGET_URL, 15000);
+  if (!ready) {
+    server.kill('SIGTERM');
+    throw new Error(`Failed to start Vite preview server at ${TARGET_URL}`);
+  }
+  return { server, url: TARGET_URL };
+}
+
+function boxesOverlap(a, b) {
+  if (!a || !b) return false;
+  const overlapX = !(a.x + a.width <= b.x || b.x + b.width <= a.x);
+  const overlapY = !(a.y + a.height <= b.y || b.y + b.height <= a.y);
+  return overlapX && overlapY;
+}
 
 async function runTest() {
-  console.log('🚀 Starting Playwright E2E verification on http://127.0.0.1:5173/ ...');
+  const { server, url } = await ensureServer();
+  console.log(`🚀 Starting Playwright E2E verification on ${url} ...`);
 
   const errors = [];
   const warnings = [];
+  const browser = await chromium.launch({ headless: true });
 
-  const browser = await chromium.launch({
-    headless: true,
-  });
-
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    permissions: ['clipboard-read', 'clipboard-write'],
-  });
-
-  const page = await context.newPage();
-
-  // Listen for uncaught exceptions
-  page.on('pageerror', (err) => {
-    console.error('❌ [Page Error]:', err.message);
-    errors.push(err.message);
-  });
-
-  // Listen for console errors
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      console.error('❌ [Console Error]:', msg.text());
-      errors.push(msg.text());
-    } else if (msg.type() === 'warn') {
-      warnings.push(msg.text());
-    }
-  });
+  const attachErrorListeners = (page) => {
+    page.on('pageerror', (err) => {
+      console.error('❌ [Page Error]:', err.message);
+      errors.push(err.message);
+    });
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        console.error('❌ [Console Error]:', msg.text());
+        errors.push(msg.text());
+      } else if (msg.type() === 'warn') {
+        warnings.push(msg.text());
+      }
+    });
+  };
 
   try {
-    // 1. Navigate to the map
-    await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
-    console.log('✅ Page loaded successfully');
+    // =====================================================
+    // PART A: DESKTOP E2E (1440x900)
+    // =====================================================
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    const page = await context.newPage();
+    attachErrorListeners(page);
 
-    // 2. Check for Leaflet map container
+    // 1. Load page & verify map container + tiles + clusters/markers
+    await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForSelector('.leaflet-container', { timeout: 5000 });
-    console.log('✅ Leaflet map container detected');
-
-    // 3. Wait for tiles to load
     await page.waitForSelector('.leaflet-tile', { timeout: 10000 });
-    console.log('✅ Leaflet tiles loaded');
 
-    // 4. Verify markers are rendered
-    const markers = await page.$$('.meme-marker');
-    console.log(`✅ Meme markers rendered: ${markers.length} markers`);
-    if (markers.length === 0) {
-      throw new Error('No meme markers found on the map!');
+    const singleMarkers = await page.$$('.meme-marker');
+    const clusterBadges = await page.$$('.meme-cluster-badge');
+    const sidebarCards = await page.locator('article[data-testid="meme-card"]').count();
+    console.log(
+      `✅ Desktop loaded: ${singleMarkers.length} markers + ${clusterBadges.length} clusters; ${sidebarCards} cards`
+    );
+    if (singleMarkers.length + clusterBadges.length === 0 || sidebarCards !== 46) {
+      throw new Error(`Expected 46 sidebar cards and visible markers/clusters (got cards=${sidebarCards})`);
     }
 
-    // 5. Test clicking a meme card in the sidebar
-    console.log('👉 Testing meme card interaction...');
-    const firstCard = await page.waitForSelector('aside div.cursor-pointer');
-    await firstCard.click();
-    await page.waitForTimeout(1000);
+    // 1b. Verify all 6 category filter buttons fit inside sidebar without horizontal clipping
+    const sidebarBox = await page.locator('aside').boundingBox();
+    const catButtons = page.locator('[data-testid="category-tabs"] button');
+    const catCount = await catButtons.count();
+    if (catCount !== 6 || !sidebarBox) {
+      throw new Error(`Expected 6 category buttons inside sidebar, got ${catCount}`);
+    }
+    for (let i = 0; i < catCount; i++) {
+      const btn = catButtons.nth(i);
+      const label = (await btn.innerText()).trim();
+      const box = await btn.boundingBox();
+      if (!box || box.x < sidebarBox.x || box.x + box.width > sidebarBox.x + sidebarBox.width + 1) {
+        throw new Error(`Category button "${label}" clipped outside sidebar! btn=${JSON.stringify(box)}, sidebar=${JSON.stringify(sidebarBox)}`);
+      }
+    }
+    // Click the last category ("社會時事") to verify it is directly clickable and filters cards
+    await catButtons.last().click();
+    await page.waitForTimeout(150);
+    const societyCount = await page.locator('article[data-testid="meme-card"]').count();
+    if (societyCount === 0 || societyCount >= 46) {
+      throw new Error(`Clicking last category button did not filter cards cleanly (got ${societyCount})`);
+    }
+    await catButtons.first().click();
+    await page.waitForTimeout(150);
+    console.log(`✅ All ${catCount} category tabs fully visible inside sidebar (no clipping) & clickable`);
 
-    // 6. Test opening the Encyclopedia modal
-    console.log('👉 Testing Encyclopedia modal...');
-    const detailBtn = await page.waitForSelector('button:has-text("百科詳情")');
-    await detailBtn.click();
-    await page.waitForSelector('h2', { timeout: 5000 });
-    const modalTitle = await page.textContent('h2');
-    console.log(`✅ Modal opened successfully with title: "${modalTitle}"`);
+    // 2. Test malformed URL hash resilience (no URIError)
+    await page.evaluate(() => {
+      window.location.hash = '#meme-100%';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await page.waitForTimeout(150);
+    await page.evaluate(() => {
+      window.history.replaceState(null, '', window.location.pathname);
+    });
+    console.log('✅ Malformed URL hash handled safely without URIError');
 
-    // Close modal
-    const closeBtn = await page.waitForSelector('button:has-text("關閉")');
-    await closeBtn.click();
-    await page.waitForTimeout(500);
+    // 3. Test 臺/台 normalized search
+    const searchInput = page.locator('aside input[type="search"]');
+    await searchInput.fill('臺北');
+    await page.waitForTimeout(200);
+    const taipeiCount = await page.locator('article[data-testid="meme-card"]').count();
+    if (taipeiCount < 10) {
+      throw new Error(`Expected >= 10 matches for "臺北", got ${taipeiCount}`);
+    }
+    console.log(`✅ Normalized search "臺北" matched ${taipeiCount} memes`);
 
-    // 7. Test Random Teleport button
-    console.log('👉 Testing "隨機傳送門" (Random Teleport)...');
-    const randomBtn = await page.waitForSelector('button:has-text("隨機傳送門")');
-    await randomBtn.click();
-    await page.waitForTimeout(1500);
-    console.log('✅ Random Teleport triggered smoothly');
-
-    // 8. Test Layer Toggle (Dark -> Light -> Satellite -> Dark)
-    console.log('👉 Testing Tile theme toggle...');
-    const layerBtn = await page.waitForSelector('header button:has-text("暗色"), header button:has-text("亮色"), header button:has-text("明亮")');
-    await layerBtn.click();
-    await page.waitForTimeout(800);
-    console.log('✅ Switched to Light layer');
-
-    await layerBtn.click();
-    await page.waitForTimeout(800);
-    console.log('✅ Switched to Satellite layer');
-
-    await layerBtn.click();
-    await page.waitForTimeout(800);
-    console.log('✅ Switched back to Dark layer');
-
-    // 9. Test Popup opening and verify links & close button layout
-    console.log('👉 Testing Popup display, links, and close button layout...');
-    const cardToSelect = await page.waitForSelector('aside div.cursor-pointer');
-    await cardToSelect.click();
+    // 4. Test Random Teleport when filtered list is empty resets filter & opens popup
+    await searchInput.fill('絕對不存在的關鍵字XYZ');
+    await page.waitForTimeout(150);
+    if ((await page.locator('article[data-testid="meme-card"]').count()) !== 0) {
+      throw new Error('Expected 0 cards for nonexistent search query');
+    }
+    await page.locator('header button:has-text("隨機傳送門")').click();
     await page.waitForSelector('.leaflet-popup', { timeout: 5000 });
-    console.log('✅ Popup opened successfully');
+    if ((await page.locator('article[data-testid="meme-card"]').count()) !== 46) {
+      throw new Error('Random Teleport from empty search did not reset filters!');
+    }
+    console.log('✅ Random Teleport from empty filter resets filters & opens popup');
 
-    // Verify "地標" and "導航" buttons in popup
+    // 5. Test Popular Sort changes card order AND preserves open Popup
+    await page.locator('aside button:has-text("進階篩選")').click();
+    const firstIdBeforeSort = await page.locator('article[data-testid="meme-card"]').first().getAttribute('data-meme-id');
+    await page.locator('aside button:has-text("熱門程度")').click();
+    await page.waitForTimeout(200);
+    const firstIdAfterSort = await page.locator('article[data-testid="meme-card"]').first().getAttribute('data-meme-id');
+    if (firstIdBeforeSort === firstIdAfterSort) {
+      throw new Error(`Popular sort did not change first card order (${firstIdBeforeSort})`);
+    }
+    if ((await page.locator('.leaflet-popup').count()) === 0) {
+      throw new Error('Changing sort order unexpectedly closed the open map Popup!');
+    }
+    console.log(`✅ Popular sort updated list (${firstIdBeforeSort} -> ${firstIdAfterSort}) while preserving open Popup`);
+    await page.locator('aside button:has-text("年份舊到新")').click();
+
+    // 6. Test card selection, active pulse marker, popup links, close button overlap, AND re-clicking same card
+    const firstCardLocateBtn = page.locator('article[data-testid="meme-card"]').first().locator('button').first();
+    await firstCardLocateBtn.click();
+    await page.locator('.leaflet-popup:has-text("一定是大拇指啦")').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForTimeout(250);
+    if ((await page.locator('.meme-marker.active').count()) < 1) {
+      throw new Error('Expected selected marker to have .active class!');
+    }
+
+    // Close popup, then click the SAME card again -> popup must reopen!
+    await page.locator('.leaflet-popup-close-button').click();
+    await page.waitForTimeout(200);
+    await firstCardLocateBtn.click();
+    await page.waitForSelector('.leaflet-popup', { timeout: 5000 });
+    console.log('✅ Re-clicking already-selected card re-opens map Popup');
+
     const popupPlaceLink = await page.locator('.leaflet-popup a:has-text("地標")').getAttribute('href');
     const popupDirLink = await page.locator('.leaflet-popup a:has-text("導航")').getAttribute('href');
-    console.log(`Popup Place URL: ${popupPlaceLink}`);
-    console.log(`Popup Dir URL: ${popupDirLink}`);
-    if (!popupPlaceLink || !popupPlaceLink.includes('/maps/search/?api=1&query=')) {
-      throw new Error(`Invalid popup place link: ${popupPlaceLink}`);
-    }
-    if (!popupDirLink || !popupDirLink.includes('/maps/dir/?api=1&destination=')) {
-      throw new Error(`Invalid popup dir link: ${popupDirLink}`);
-    }
-    console.log('✅ Both Place and Navigation links verified in Leaflet popup');
-
-    // 10. Verify "全島視角" is removed from header
-    console.log('👉 Verifying "全島視角" is removed from header...');
-    const allIslandBtns = await page.$$('header button:has-text("全島視角")');
-    if (allIslandBtns.length !== 0) {
-      throw new Error('"全島視角" should be removed from header!');
-    }
-    console.log('✅ "全島視角" successfully removed from header');
-
-    // 11. Test "提供地標" Modal (GitHub Issues & Threads & Copy template)
-    console.log('👉 Testing "提供地標" Modal with GitHub & Threads channels...');
-    const submitBtn = await page.waitForSelector('header button:has-text("提供地標")');
-    await submitBtn.click();
-    await page.waitForSelector('h2:has-text("推薦新的迷因地標")', { timeout: 5000 });
-    const ghIssueLink = await page.locator('a[href*="github.com/c910335/meme-map/issues"]').getAttribute('href');
-    const threadsLink = await page.locator('a[href*="threads.com/@c910335"]').getAttribute('href');
-    console.log(`Submit Modal GitHub Link: ${ghIssueLink}`);
-    console.log(`Submit Modal Threads Link: ${threadsLink}`);
-    if (!ghIssueLink || !threadsLink) {
-      throw new Error('Submit modal missing GitHub or Threads link!');
-    }
-    // Test Copy Template button
-    const copyTemplateBtn = await page.waitForSelector('button:has-text("複製範本")');
-    await copyTemplateBtn.click();
-    console.log('✅ "複製範本" clicked in Submit modal');
-    const closeSubmitBtn = await page.waitForSelector('button:has-text("關閉視窗")');
-    await closeSubmitBtn.click();
-    await page.waitForTimeout(500);
-
-    // 12. Test "關於" Modal (GitHub Repo & Threads info & Disclaimers)
-    console.log('👉 Testing "關於" Modal with GitHub & Threads links and Disclaimers...');
-    const aboutBtn = await page.waitForSelector('header button[title*="關於"]');
-    await aboutBtn.click();
-    await page.waitForSelector('h2:has-text("關於「台灣迷因地圖」")', { timeout: 5000 });
-    const aboutGhLink = await page.locator('a[href="https://github.com/c910335/meme-map"]').getAttribute('href');
-    const aboutThreadsLink = await page.locator('a[href="https://www.threads.com/@c910335"]').first().getAttribute('href');
-    console.log(`About Modal GitHub Link: ${aboutGhLink}`);
-    console.log(`About Modal Threads Link: ${aboutThreadsLink}`);
-    if (!aboutGhLink || !aboutThreadsLink) {
-      throw new Error('About modal missing GitHub or Threads link!');
+    if (!popupPlaceLink?.includes('/maps/search/?api=1&query=') || !popupDirLink?.includes('/maps/dir/?api=1&destination=')) {
+      throw new Error(`Invalid popup Google Maps links: ${popupPlaceLink} / ${popupDirLink}`);
     }
 
-    // Verify Disclaimers
-    const aboutText = await page.textContent('.fixed.inset-0.z-50');
-    if (!aboutText.includes('Antigravity & Gemini 3.8 Flash High')) {
-      throw new Error('About modal missing "Antigravity & Gemini 3.8 Flash High" disclaimer!');
-    }
-    if (!aboutText.includes('下架')) {
-      throw new Error('About modal missing takedown (下架) policy disclaimer!');
-    }
-    console.log('✅ AI attribution and takedown disclaimers verified in About Modal');
-
-    const closeAboutBtn = await page.waitForSelector('button:has-text("瞭解並返回")');
-    await closeAboutBtn.click();
-    await page.waitForTimeout(500);
-
-    // Reopen detail modal to verify Modal buttons
-    const secondCard = await page.waitForSelector('aside div.cursor-pointer');
-    await secondCard.click();
-    await page.waitForTimeout(500);
-    const detailBtn2 = await page.waitForSelector('button:has-text("百科詳情")');
-    await detailBtn2.click();
-    await page.waitForSelector('h2', { timeout: 5000 });
-    const modalPlaceLink = await page.locator('a:has-text("開啟地標")').getAttribute('href');
-    const modalDirLink = await page.locator('a:has-text("路線導航")').getAttribute('href');
-    console.log(`Modal Place URL: ${modalPlaceLink}`);
-    console.log(`Modal Dir URL: ${modalDirLink}`);
-    if (!modalPlaceLink || !modalPlaceLink.includes('/maps/search/?api=1&query=')) {
-      throw new Error(`Invalid modal place link: ${modalPlaceLink}`);
-    }
-    if (!modalDirLink || !modalDirLink.includes('/maps/dir/?api=1&destination=')) {
-      throw new Error(`Invalid modal dir link: ${modalDirLink}`);
-    }
-    console.log('✅ Both Place and Navigation buttons verified in Detail Modal');
-    const closeBtn2 = await page.waitForSelector('button:has-text("關閉")');
-    await closeBtn2.click();
-    await page.waitForTimeout(500);
-
-    // Check positions of close button and year element
-    const testCard = await page.waitForSelector('aside div.cursor-pointer');
-    await testCard.click();
-    await page.waitForSelector('.leaflet-popup', { timeout: 5000 });
-    console.log('✅ Popup opened successfully');
-
-    // Check positions of close button and year element
     const closeBtnBox = await page.locator('.leaflet-popup-close-button').boundingBox();
     const yearBox = await page.locator('.leaflet-popup span:has-text("年")').first().boundingBox();
-    console.log('Close button box:', closeBtnBox);
-    console.log('Year element box:', yearBox);
+    if (boxesOverlap(closeBtnBox, yearBox)) {
+      throw new Error('Close button and Year element overlap!');
+    }
+    console.log('✅ Popup links & non-overlapping close button verified');
 
-    if (closeBtnBox && yearBox) {
-      // Check for horizontal overlap
-      const overlapX = !(closeBtnBox.x + closeBtnBox.width <= yearBox.x || yearBox.x + yearBox.width <= closeBtnBox.x);
-      // Check for vertical overlap
-      const overlapY = !(closeBtnBox.y + closeBtnBox.height <= yearBox.y || yearBox.y + yearBox.height <= closeBtnBox.y);
-      if (overlapX && overlapY) {
-        throw new Error('Close button and Year element are STILL overlapping!');
-      }
-      console.log('✅ Close button and Year element DO NOT overlap! Clean separation verified.');
+    // 6b. Test clicking Leaflet Popup "迷因百科" button opens Encyclopedia <dialog> (catches StrictMode stale close regressions)
+    await page.locator('.leaflet-popup button[data-action="open-modal"]').first().click();
+    const detailDialog = page.locator('dialog[data-testid="meme-detail-modal"][open]');
+    await detailDialog.waitFor({ timeout: 5000 });
+    await page.waitForTimeout(250);
+    if ((await detailDialog.count()) !== 1) {
+      throw new Error('Popup "迷因百科" button did not keep MemeDetailModal open!');
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    if ((await page.locator('dialog[data-testid="meme-detail-modal"][open]').count()) !== 0) {
+      throw new Error('Escape did not close MemeDetailModal opened from Popup!');
+    }
+    console.log('✅ Popup "迷因百科" button opens & stays open in <dialog> cleanly');
+
+    // 7. Test keyboard Enter on non-nested "百科詳情" button + native <dialog> + focus restoration
+    const firstDetailBtn = page.locator('article[data-testid="meme-card"]').first().locator('button:has-text("百科詳情")');
+    await firstDetailBtn.focus();
+    await page.keyboard.press('Enter');
+    await detailDialog.waitFor({ timeout: 5000 });
+    const modalText = await detailDialog.innerText();
+    if (!modalText.includes('事件概要') || !modalText.includes('前因後果與發跡脈絡')) {
+      throw new Error('MemeDetailModal missing description ("事件概要") or originStory section!');
+    }
+    if (!page.url().includes('#meme-')) {
+      throw new Error(`Expected URL hash to sync to #meme-..., got ${page.url()}`);
+    }
+    // Close via Close button and assert focus returns to the invoking "百科詳情" button
+    await detailDialog.locator('button:has-text("關閉")').last().click();
+    await page.waitForTimeout(200);
+    if ((await page.locator('dialog[data-testid="meme-detail-modal"][open]').count()) !== 0) {
+      throw new Error('Clicking Close button did not close MemeDetailModal!');
+    }
+    if (page.url().includes('#meme-')) {
+      throw new Error('Closing modal did not clear #meme- hash!');
+    }
+    const activeTextAfterClose = await page.evaluate(() => document.activeElement?.textContent?.trim() || '');
+    if (!activeTextAfterClose.includes('百科詳情')) {
+      throw new Error(`Expected focus to return to "百科詳情" button, got activeElement="${activeTextAfterClose}"`);
+    }
+    console.log('✅ Keyboard Enter opened Encyclopedia <dialog>, description/hash/focus restoration verified');
+
+    // 8. Test Tile Layer Toggle with real DOM assertions
+    const mapWrapper = page.locator('main > div[data-map-theme]');
+    const layerBtn = page.locator('header button[aria-label="切換地圖圖層"]');
+    if ((await mapWrapper.getAttribute('data-map-theme')) !== 'dark') {
+      throw new Error('Expected initial map theme to be dark');
+    }
+    await layerBtn.click();
+    if ((await mapWrapper.getAttribute('data-map-theme')) !== 'light') {
+      throw new Error('Expected map theme to switch to light');
+    }
+    await layerBtn.click();
+    if ((await mapWrapper.getAttribute('data-map-theme')) !== 'satellite') {
+      throw new Error('Expected map theme to switch to satellite');
+    }
+    await layerBtn.click();
+    if ((await mapWrapper.getAttribute('data-map-theme')) !== 'dark') {
+      throw new Error('Expected map theme to return to dark');
+    }
+    console.log('✅ Tile layer theme transitions (dark -> light -> satellite -> dark) verified');
+
+    // 9. Test Submit <dialog> & Copy Template fallback inside top-layer dialog when navigator.clipboard rejects
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: () => Promise.reject(new Error('Blocked for fallback test')),
+        },
+      });
+    });
+    await page.locator('header button[aria-label="提供地標"]').click();
+    const submitDialog = page.locator('dialog[data-testid="submit-modal"][open]');
+    await submitDialog.waitFor({ timeout: 5000 });
+    await submitDialog.locator('button:has-text("複製範本")').click();
+    await submitDialog.locator('text=已複製範本！').waitFor({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    if ((await page.locator('dialog[data-testid="submit-modal"][open]').count()) !== 0) {
+      throw new Error('Esc did not close Submit modal!');
+    }
+    console.log('✅ Submit <dialog> legacy fallback copy inside top-layer & Esc dismissal verified');
+
+    // 10. Test About <dialog>
+    await page.locator('header button[aria-label="關於本站與朝聖守則"]').click();
+    const aboutDialog = page.locator('dialog[data-testid="about-modal"][open]');
+    await aboutDialog.waitFor({ timeout: 5000 });
+    const aboutText = await aboutDialog.innerText();
+    if (!aboutText.includes('Antigravity & Gemini 4 Neon High') || !aboutText.includes('下架') || !aboutText.includes('v1.3.0')) {
+      throw new Error('About modal missing expected attribution, takedown policy, or version!');
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    console.log('✅ About <dialog> verified (Antigravity & Gemini 4 Neon High, v1.3.0, takedown policy)');
+
+    // 11. Test GPS Nearest Meme Radar & verify toast clears sidebar search input and clear preserves non-nearest sort
+    await context.grantPermissions(['geolocation']);
+    await context.setGeolocation({ latitude: 25.0477, longitude: 121.517 });
+    await page.locator('header button[aria-label="離我最近"]').click();
+    await page.waitForSelector('[data-testid="location-notice"]', { timeout: 5000 });
+    await page.waitForSelector('.user-location-custom-icon', { timeout: 5000 });
+    await page.waitForSelector('text=GPS 雷達已鎖定', { timeout: 5000 });
+
+    const desktopToastBox = await page.locator('[data-testid="location-notice"]').boundingBox();
+    const searchBoxBounds = await searchInput.boundingBox();
+    if (boxesOverlap(desktopToastBox, searchBoxBounds)) {
+      throw new Error(`Desktop GPS toast overlaps sidebar search box! toast=${JSON.stringify(desktopToastBox)}, search=${JSON.stringify(searchBoxBounds)}`);
     }
 
-    // 12. Test GPS Nearest Meme Radar feature
-    console.log('👉 Testing GPS Nearest Meme Radar...');
-    await page.context().grantPermissions(['geolocation']);
-    await page.context().setGeolocation({ latitude: 25.0477, longitude: 121.5170 }); // Taipei Main Station
-    const radarBtn = await page.waitForSelector('header button:has-text("離我最近")');
-    await radarBtn.click();
-    await page.waitForTimeout(1000);
-    const notice = await page.waitForSelector('[data-testid="location-notice"]');
-    const noticeText = await notice.innerText();
-    console.log(`✅ GPS Radar locked! Notice: ${noticeText}`);
-    const userMarker = await page.waitForSelector('.user-location-custom-icon');
-    console.log('✅ User pulsing location marker rendered on map');
-    const gpsBanner = await page.waitForSelector('text=GPS 雷達已鎖定');
-    console.log('✅ GPS sorting banner active in sidebar');
+    // Switch to popular sort, then clear GPS -> popular sort should be preserved
+    await page.locator('aside button:has-text("熱門程度")').click();
+    await page.locator('aside button:has-text("解除定位")').click();
+    await page.waitForTimeout(150);
+    const popularStillActive = await page.locator('aside button:has-text("熱門程度")').getAttribute('aria-pressed');
+    if (popularStillActive !== 'true') {
+      throw new Error(`Clearing GPS location unexpectedly reset non-nearest sort! aria-pressed=${popularStillActive}`);
+    }
+    console.log('✅ Desktop GPS Radar, map-centered toast, and sort preservation verified');
 
-    // Take screenshot with popup open
-    const screenshotPath = '/home/tatsujin/Workspace/web/meme_map/verification_screenshot.png';
-    await page.screenshot({ path: screenshotPath, fullPage: true });
-    console.log(`📸 Screenshot saved to: ${screenshotPath}`);
+    await page.screenshot({ path: path.resolve('./verification_screenshot.png'), fullPage: true });
+    await context.close();
 
+    // =====================================================
+    // PART B: MOBILE VIEWPORT E2E (375x812)
+    // =====================================================
+    console.log('👉 Running Mobile Viewport (375x812) E2E checks...');
+    const mobileCtx = await browser.newContext({
+      viewport: { width: 375, height: 812 },
+      permissions: ['geolocation'],
+      geolocation: { latitude: 25.0477, longitude: 121.517 },
+    });
+    const mobilePage = await mobileCtx.newPage();
+    attachErrorListeners(mobilePage);
+
+    await mobilePage.goto(url, { waitUntil: 'networkidle' });
+    await mobilePage.waitForSelector('.leaflet-container', { timeout: 5000 });
+
+    // Verify floating "迷因清單" button does NOT overlap Leaflet zoom controls
+    const toggleBtn = mobilePage.locator('button[data-testid="mobile-sidebar-toggle"]');
+    const zoomCtrl = mobilePage.locator('.leaflet-control-zoom');
+    const toggleBox = await toggleBtn.boundingBox();
+    const zoomBox = await zoomCtrl.boundingBox();
+    if (boxesOverlap(toggleBox, zoomBox)) {
+      throw new Error('Mobile floating sidebar button overlaps Leaflet zoom controls!');
+    }
+    console.log('✅ Mobile floating button cleanly separated from Leaflet zoom controls');
+
+    // Open mobile drawer, verify explicit close button works (no deadlock)
+    await toggleBtn.click();
+    await mobilePage.waitForTimeout(350);
+    const closeDrawerBtn = mobilePage.locator('button[data-testid="mobile-sidebar-close"]');
+    await closeDrawerBtn.waitFor({ state: 'visible', timeout: 3000 });
+    await closeDrawerBtn.click();
+    await mobilePage.waitForTimeout(350);
+    await toggleBtn.waitFor({ state: 'visible', timeout: 3000 });
+    console.log('✅ Mobile drawer opens and closes cleanly via explicit close button');
+
+    // Reopen drawer and close via Escape key
+    await toggleBtn.click();
+    await mobilePage.waitForTimeout(350);
+    await mobilePage.keyboard.press('Escape');
+    await mobilePage.waitForTimeout(350);
+    await toggleBtn.waitFor({ state: 'visible', timeout: 3000 });
+    console.log('✅ Mobile drawer closes cleanly via Escape key');
+
+    // Trigger GPS Toast on 375px mobile and verify horizontal bounds are NOT clipped off-screen
+    await mobilePage.locator('header button[aria-label="離我最近"]').click();
+    const mobileToast = mobilePage.locator('[data-testid="location-notice"]');
+    await mobileToast.waitFor({ state: 'visible', timeout: 5000 });
+    await mobilePage.waitForTimeout(300);
+    const toastBox = await mobileToast.boundingBox();
+    if (!toastBox || toastBox.x < 0 || toastBox.x + toastBox.width > 376) {
+      throw new Error(`Mobile GPS toast clipped out of 375px viewport! box=${JSON.stringify(toastBox)}`);
+    }
+    console.log(`✅ Mobile GPS Toast centered within 375px viewport (x=${Math.round(toastBox.x)}, w=${Math.round(toastBox.width)})`);
+
+    // Verify 320px narrow mobile header fits all buttons inside viewport without clipping
+    await mobilePage.setViewportSize({ width: 320, height: 568 });
+    await mobilePage.waitForTimeout(150);
+    const aboutBtnBox320 = await mobilePage.locator('header button[aria-label="關於本站與朝聖守則"]').boundingBox();
+    if (!aboutBtnBox320 || aboutBtnBox320.x + aboutBtnBox320.width > 321) {
+      throw new Error(`320px narrow mobile header clipped About button! box=${JSON.stringify(aboutBtnBox320)}`);
+    }
+    console.log('✅ Narrow mobile (320px) header buttons fit inside viewport cleanly');
+
+    await mobileCtx.close();
   } catch (err) {
     console.error('❌ Test failed with exception:', err);
     errors.push(err.message);
   } finally {
     await browser.close();
+    if (server) server.kill('SIGTERM');
   }
 
   console.log('\n--- Test Summary ---');
@@ -249,7 +398,7 @@ async function runTest() {
     console.error('Errors encountered:', errors);
     process.exit(1);
   } else {
-    console.log('🎉 ALL PLAYWRIGHT TESTS PASSED! ZERO ERRORS!');
+    console.log('🎉 ALL DESKTOP & MOBILE PLAYWRIGHT TESTS PASSED! ZERO ERRORS!');
     process.exit(0);
   }
 }

@@ -1,10 +1,15 @@
 /**
  * Safely copy text to clipboard with modern Async Clipboard API and legacy fallback.
- * Works seamlessly in both Secure Contexts (HTTPS / localhost) and non-secure environments (HTTP / IP / WebViews).
+ * Works seamlessly in Secure Contexts (HTTPS / localhost), non-secure LAN HTTP,
+ * and inside modal <dialog> top-layer elements where document.body is inert.
  */
 export async function copyToClipboard(text: string): Promise<boolean> {
   // 1. Try modern Async Clipboard API if available in secure context
-  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
@@ -14,11 +19,15 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   }
 
   // 2. Legacy fallback using invisible textarea + document.execCommand('copy')
+  // Mount inside open <dialog> if present so focus/select works while document.body is inert
   if (typeof document !== 'undefined') {
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const container = document.querySelector('dialog[open]') ?? document.body;
+    let textArea: HTMLTextAreaElement | null = null;
+
     try {
-      const textArea = document.createElement('textarea');
+      textArea = document.createElement('textarea');
       textArea.value = text;
-      // Ensure element is off-screen and invisible to avoid layout disruption or scrolling
       textArea.style.position = 'fixed';
       textArea.style.top = '0';
       textArea.style.left = '0';
@@ -29,19 +38,25 @@ export async function copyToClipboard(text: string): Promise<boolean> {
       textArea.style.outline = 'none';
       textArea.style.boxShadow = 'none';
       textArea.style.background = 'transparent';
+      textArea.style.opacity = '0';
       textArea.setAttribute('readonly', '');
-      document.body.appendChild(textArea);
+      container.appendChild(textArea);
 
-      textArea.focus();
+      textArea.focus({ preventScroll: true });
       textArea.select();
       textArea.setSelectionRange(0, 99999); // For iOS Safari
 
-      const successful = document.execCommand('copy');
-      document.body.removeChild(textArea);
-      return successful;
+      return document.execCommand('copy');
     } catch (err) {
       console.warn('Fallback copy to clipboard failed:', err);
       return false;
+    } finally {
+      if (textArea && textArea.parentNode) {
+        textArea.parentNode.removeChild(textArea);
+      }
+      if (previousFocus && typeof previousFocus.focus === 'function' && previousFocus.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     }
   }
 

@@ -1,38 +1,36 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { MEMES_DATA } from './data/memes';
 import { MemeItem, MemeCategory } from './types/meme';
+import { REGION_CITY_MAP } from './constants/regions';
 import { Header } from './components/Header/Header';
 import { MemeMap } from './components/Map/MemeMap';
-import { MemeSidebar } from './components/Sidebar/MemeSidebar';
+import { MemeSidebar, SortOption } from './components/Sidebar/MemeSidebar';
 import { MemeDetailModal } from './components/Modal/MemeDetailModal';
 import { AboutModal } from './components/Modal/AboutModal';
 import { SubmitMemeModal } from './components/Modal/SubmitMemeModal';
 import { calculateDistanceKm, formatDistance, findNearestMeme } from './utils/geo';
+import { normalizeSearchText } from './utils/html';
 import { Radar, AlertCircle, CheckCircle2, X } from 'lucide-react';
 
-const REGION_CITY_MAP: Record<string, string[]> = {
-  north: ['台北市', '新北市', '基隆市', '桃園市', '新竹市', '新竹縣', '宜蘭縣'],
-  central: ['台中市', '苗栗縣', '彰化縣', '南投縣', '雲林縣'],
-  south: ['高雄市', '台南市', '屏東縣', '嘉義市', '嘉義縣'],
-  east: ['花蓮縣', '台東縣'],
+// Backward-compatible ID aliases for deep links
+const MEME_ID_ALIASES: Record<string, string> = {
+  'genghis-linkou-shot': 'gencghis-linkou-shot',
+};
+
+const findMemeByHash = (hash: string): MemeItem | null => {
+  if (!hash.startsWith('#meme-')) return null;
+  try {
+    const rawId = decodeURIComponent(hash.slice('#meme-'.length));
+    const resolvedId = MEME_ID_ALIASES[rawId] ?? rawId;
+    return MEMES_DATA.find((m) => m.id === resolvedId) ?? null;
+  } catch {
+    return null;
+  }
 };
 
 export const App: React.FC = () => {
-  // Load custom memes from LocalStorage if any
-  const [allMemes, setAllMemes] = useState<MemeItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('custom_taiwan_memes');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return [...MEMES_DATA, ...parsed];
-      }
-    } catch {
-      // fallback
-    }
-    return MEMES_DATA;
-  });
-
   const [selectedMeme, setSelectedMeme] = useState<MemeItem | null>(null);
+  const [selectionSeq, setSelectionSeq] = useState(0);
   const [modalMeme, setModalMeme] = useState<MemeItem | null>(null);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isSubmitOpen, setIsSubmitOpen] = useState(false);
@@ -41,7 +39,7 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<MemeCategory | 'all'>('all');
   const [selectedRegion, setSelectedRegion] = useState('all');
-  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'nearest'>('oldest');
+  const [sortBy, setSortBy] = useState<SortOption>('oldest');
   const [tileTheme, setTileTheme] = useState<'dark' | 'light' | 'satellite'>('dark');
   const [resetViewTrigger, setResetViewTrigger] = useState(0);
 
@@ -53,72 +51,113 @@ export const App: React.FC = () => {
     type: 'success' | 'error' | 'info';
   } | null>(null);
 
-  // Handle URL deep link on mount (e.g. #meme-jiutian-xuannv)
-  useEffect(() => {
-    const hash = window.location.hash;
-    if (hash && hash.startsWith('#meme-')) {
-      const memeId = hash.replace('#meme-', '');
-      const found = allMemes.find((m) => m.id === memeId);
-      if (found) {
-        setSelectedMeme(found);
-        setModalMeme(found);
-      }
-    }
-  }, [allMemes]);
+  const focusMeme = useCallback((meme: MemeItem) => {
+    setSelectedMeme(meme);
+    setSelectionSeq((n) => n + 1);
+  }, []);
 
-  // Filtered & Sorted Memes
+  // Handle URL deep link on mount & listen for hashchange (e.g. #meme-jiutian-xuannv)
+  useEffect(() => {
+    const syncFromHash = () => {
+      const found = findMemeByHash(window.location.hash);
+      if (found) {
+        focusMeme(found);
+        setModalMeme(found);
+      } else if (!window.location.hash) {
+        setModalMeme(null);
+      }
+    };
+
+    syncFromHash();
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
+  }, [focusMeme]);
+
+  // Keep URL hash synchronized when opening / closing MemeDetailModal
+  const handleOpenModal = useCallback((meme: MemeItem) => {
+    setModalMeme(meme);
+    const nextHash = `#meme-${encodeURIComponent(meme.id)}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, []);
+
+  const handleCloseModal = useCallback(() => {
+    setModalMeme(null);
+    if (window.location.hash.startsWith('#meme-')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    }
+  }, []);
+
+  // Click a #tag inside MemeDetailModal to filter instantly
+  const handleTagClick = useCallback(
+    (tag: string) => {
+      setSearchQuery(tag);
+      setSelectedCategory('all');
+      setSelectedRegion('all');
+      handleCloseModal();
+      setIsSidebarOpen(true);
+    },
+    [handleCloseModal]
+  );
+
+  // Filtered Memes (passed to MemeMap so changing sort order never wipes markers or closes popups)
   const filteredMemes = useMemo(() => {
-    return allMemes
-      .filter((meme) => {
-        // Category filter
-        if (selectedCategory !== 'all' && meme.category !== selectedCategory) {
+    const normalizedQuery = normalizeSearchText(searchQuery);
+
+    return MEMES_DATA.filter((meme) => {
+      if (selectedCategory !== 'all' && meme.category !== selectedCategory) {
+        return false;
+      }
+
+      if (selectedRegion !== 'all') {
+        const citiesInRegion = REGION_CITY_MAP[selectedRegion] || [];
+        if (!citiesInRegion.includes(meme.city)) {
           return false;
         }
+      }
 
-        // Region filter
-        if (selectedRegion !== 'all') {
-          const citiesInRegion = REGION_CITY_MAP[selectedRegion] || [];
-          if (!citiesInRegion.includes(meme.city)) {
-            return false;
-          }
-        }
+      if (normalizedQuery) {
+        const searchableFields = [
+          meme.title,
+          meme.subtitle,
+          meme.description,
+          meme.originStory,
+          meme.locationName,
+          meme.address,
+          meme.city,
+          meme.district,
+          ...meme.quotes,
+          ...meme.tags,
+        ];
+        return searchableFields.some((field) =>
+          normalizeSearchText(field).includes(normalizedQuery)
+        );
+      }
 
-        // Search query filter
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase().trim();
-          const matchTitle = meme.title.toLowerCase().includes(q);
-          const matchSubtitle = meme.subtitle.toLowerCase().includes(q);
-          const matchDesc = meme.description.toLowerCase().includes(q);
-          const matchLocation = meme.locationName.toLowerCase().includes(q);
-          const matchAddress = meme.address.toLowerCase().includes(q);
-          const matchCity = meme.city.toLowerCase().includes(q);
-          const matchQuotes = meme.quotes.some((quote) => quote.toLowerCase().includes(q));
-          const matchTags = meme.tags.some((tag) => tag.toLowerCase().includes(q));
+      return true;
+    });
+  }, [selectedCategory, selectedRegion, searchQuery]);
 
-          return (
-            matchTitle ||
-            matchSubtitle ||
-            matchDesc ||
-            matchLocation ||
-            matchAddress ||
-            matchCity ||
-            matchQuotes ||
-            matchTags
-          );
-        }
+  // Keep latest filteredMemes accessible inside async geolocation callbacks
+  const filteredMemesRef = useRef(filteredMemes);
+  filteredMemesRef.current = filteredMemes;
 
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === 'nearest' && userLocation) {
-          const distA = calculateDistanceKm(userLocation, a.coordinates);
-          const distB = calculateDistanceKm(userLocation, b.coordinates);
-          return distA - distB;
-        }
-        if (sortBy === 'oldest') return a.year - b.year;
-        return b.year - a.year;
-      });
-  }, [allMemes, selectedCategory, selectedRegion, searchQuery, sortBy, userLocation]);
+  // Sorted Memes (passed to MemeSidebar)
+  const sortedMemes = useMemo(() => {
+    return [...filteredMemes].sort((a, b) => {
+      if (sortBy === 'nearest' && userLocation) {
+        const distA = calculateDistanceKm(userLocation, a.coordinates);
+        const distB = calculateDistanceKm(userLocation, b.coordinates);
+        return distA - distB;
+      }
+      if (sortBy === 'popular') {
+        return (b.popularityScore ?? 0) - (a.popularityScore ?? 0) || b.year - a.year;
+      }
+      if (sortBy === 'oldest') return a.year - b.year;
+      return b.year - a.year;
+    });
+  }, [filteredMemes, sortBy, userLocation]);
 
   // GPS Nearest Meme Radar Action
   const handleLocateNearest = useCallback(() => {
@@ -146,12 +185,18 @@ export const App: React.FC = () => {
         setIsLocating(false);
         setSortBy('nearest');
 
-        // Find nearest meme among filtered (or all) memes
-        const pool = filteredMemes.length > 0 ? filteredMemes : allMemes;
-        const nearestResult = findNearestMeme(userCoord, pool);
+        const currentFiltered = filteredMemesRef.current;
+        const needsFilterReset = currentFiltered.length === 0;
+        const pool = needsFilterReset ? MEMES_DATA : currentFiltered;
+        if (needsFilterReset) {
+          setSearchQuery('');
+          setSelectedCategory('all');
+          setSelectedRegion('all');
+        }
 
+        const nearestResult = findNearestMeme(userCoord, pool);
         if (nearestResult) {
-          setSelectedMeme(nearestResult.meme);
+          focusMeme(nearestResult.meme);
           setLocationNotice({
             message: `已鎖定位置！離你最近的迷因是「${nearestResult.meme.title}」（${formatDistance(nearestResult.distanceKm)}）`,
             type: 'success',
@@ -177,12 +222,12 @@ export const App: React.FC = () => {
         maximumAge: 60000,
       }
     );
-  }, [filteredMemes, allMemes]);
+  }, [focusMeme]);
 
-  // Clear GPS Location
+  // Clear GPS Location (only reset sortBy when currently sorted by GPS distance)
   const handleClearLocation = useCallback(() => {
     setUserLocation(null);
-    setSortBy('oldest');
+    setSortBy((prev) => (prev === 'nearest' ? 'oldest' : prev));
     setLocationNotice(null);
   }, []);
 
@@ -197,10 +242,16 @@ export const App: React.FC = () => {
 
   // Random Teleport Action
   const handleRandomTeleport = useCallback(() => {
-    const pool = filteredMemes.length > 0 ? filteredMemes : allMemes;
+    const needsFilterReset = filteredMemes.length === 0;
+    const pool = needsFilterReset ? MEMES_DATA : filteredMemes;
     if (pool.length === 0) return;
 
-    // Pick a random meme different from the currently selected if possible
+    if (needsFilterReset) {
+      setSearchQuery('');
+      setSelectedCategory('all');
+      setSelectedRegion('all');
+    }
+
     let targetMeme: MemeItem;
     if (pool.length > 1 && selectedMeme) {
       const candidates = pool.filter((m) => m.id !== selectedMeme.id);
@@ -209,9 +260,9 @@ export const App: React.FC = () => {
       targetMeme = pool[Math.floor(Math.random() * pool.length)];
     }
 
-    setSelectedMeme(targetMeme);
+    focusMeme(targetMeme);
     setIsSidebarOpen(false);
-  }, [filteredMemes, allMemes, selectedMeme]);
+  }, [filteredMemes, selectedMeme, focusMeme]);
 
   // Reset to full island view
   const handleResetView = useCallback(() => {
@@ -222,20 +273,6 @@ export const App: React.FC = () => {
     setResetViewTrigger((c) => c + 1);
   }, []);
 
-  // Submit new meme handler
-  const handleSubmitNewMeme = (newMeme: MemeItem) => {
-    setAllMemes((prev) => [newMeme, ...prev]);
-    setSelectedMeme(newMeme);
-
-    try {
-      const existing = localStorage.getItem('custom_taiwan_memes');
-      const list = existing ? JSON.parse(existing) : [];
-      localStorage.setItem('custom_taiwan_memes', JSON.stringify([newMeme, ...list]));
-    } catch {
-      // ignore
-    }
-  };
-
   const handleToggleTileTheme = () => {
     setTileTheme((current) => {
       if (current === 'dark') return 'light';
@@ -245,40 +282,46 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col w-screen h-screen overflow-hidden bg-[#0B0F17] relative">
-      {/* Floating GPS Status Toast Notification */}
+    <div className="flex flex-col w-screen app-viewport-height overflow-hidden bg-[#0B0F17] relative">
+      {/* Floating GPS Status Toast Notification (Centered over map stage on md+, full viewport on mobile) */}
       {locationNotice && (
-        <div
-          data-testid="location-notice"
-          className={`absolute top-16 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md border shadow-2xl text-xs md:text-sm animate-in fade-in slide-in-from-top-3 duration-200 max-w-[90vw] ${
-            locationNotice.type === 'error'
-              ? 'border-rose-500/50 text-rose-200 shadow-rose-950/30'
-              : locationNotice.type === 'success'
-              ? 'border-cyan-500/50 text-cyan-200 shadow-cyan-950/30'
-              : 'border-slate-700 text-slate-200 shadow-slate-950/30'
-          }`}
-        >
-          {locationNotice.type === 'error' ? (
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-          ) : locationNotice.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
-          ) : (
-            <Radar className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
-          )}
-          <span className="font-medium">{locationNotice.message}</span>
-          <button
-            onClick={() => setLocationNotice(null)}
-            className="ml-1 text-slate-400 hover:text-white p-0.5 cursor-pointer"
-            title="關閉提示"
+        <div className="absolute top-16 inset-x-0 md:left-[380px] lg:left-[420px] z-50 flex justify-center px-3 pointer-events-none">
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="location-notice"
+            className={`pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md border shadow-2xl text-xs md:text-sm ui-slide-down max-w-full ${
+              locationNotice.type === 'error'
+                ? 'border-rose-500/50 text-rose-200 shadow-rose-950/30'
+                : locationNotice.type === 'success'
+                ? 'border-cyan-500/50 text-cyan-200 shadow-cyan-950/30'
+                : 'border-slate-700 text-slate-200 shadow-slate-950/30'
+            }`}
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
+            {locationNotice.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            ) : locationNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+            ) : (
+              <Radar className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+            )}
+            <span className="font-medium break-words">{locationNotice.message}</span>
+            <button
+              type="button"
+              onClick={() => setLocationNotice(null)}
+              className="ml-1 text-slate-400 hover:text-white p-0.5 cursor-pointer shrink-0"
+              title="關閉提示"
+              aria-label="關閉定位提示"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
       {/* Top Navbar */}
       <Header
-        totalCount={allMemes.length}
+        totalCount={MEMES_DATA.length}
         filteredCount={filteredMemes.length}
         onRandomTeleport={handleRandomTeleport}
         onResetView={handleResetView}
@@ -286,7 +329,6 @@ export const App: React.FC = () => {
         onOpenSubmit={() => setIsSubmitOpen(true)}
         tileTheme={tileTheme}
         onToggleTileTheme={handleToggleTileTheme}
-        selectedCategory={selectedCategory}
         userLocation={userLocation}
         isLocating={isLocating}
         onLocateNearest={handleLocateNearest}
@@ -297,13 +339,13 @@ export const App: React.FC = () => {
       <div className="relative flex-1 flex overflow-hidden">
         {/* Left Filter & Card Drawer */}
         <MemeSidebar
-          memes={filteredMemes}
+          memes={sortedMemes}
           selectedMeme={selectedMeme}
           onSelectMeme={(meme) => {
-            setSelectedMeme(meme);
+            focusMeme(meme);
             setIsSidebarOpen(false);
           }}
-          onOpenModal={(meme) => setModalMeme(meme)}
+          onOpenModal={handleOpenModal}
           selectedCategory={selectedCategory}
           onSelectCategory={setSelectedCategory}
           searchQuery={searchQuery}
@@ -326,8 +368,9 @@ export const App: React.FC = () => {
           <MemeMap
             memes={filteredMemes}
             selectedMeme={selectedMeme}
-            onSelectMeme={(meme) => setSelectedMeme(meme)}
-            onOpenModal={(meme) => setModalMeme(meme)}
+            selectionSeq={selectionSeq}
+            onSelectMeme={focusMeme}
+            onOpenModal={handleOpenModal}
             tileTheme={tileTheme}
             resetViewTrigger={resetViewTrigger}
             userLocation={userLocation}
@@ -338,22 +381,16 @@ export const App: React.FC = () => {
       {/* Detailed Meme Encyclopedia Modal */}
       <MemeDetailModal
         meme={modalMeme}
-        onClose={() => setModalMeme(null)}
+        onClose={handleCloseModal}
         userLocation={userLocation}
+        onTagClick={handleTagClick}
       />
 
       {/* About & Code of Conduct Modal */}
-      <AboutModal
-        isOpen={isAboutOpen}
-        onClose={() => setIsAboutOpen(false)}
-      />
+      <AboutModal isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
 
       {/* User Submission Modal */}
-      <SubmitMemeModal
-        isOpen={isSubmitOpen}
-        onClose={() => setIsSubmitOpen(false)}
-        onSubmitMeme={handleSubmitNewMeme}
-      />
+      <SubmitMemeModal isOpen={isSubmitOpen} onClose={() => setIsSubmitOpen(false)} />
     </div>
   );
 };

@@ -31,6 +31,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Validate meme dataset
+        run: npm run test:data
+
       - name: Build project
         env:
           GITHUB_ACTIONS: 'true'

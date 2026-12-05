@@ -6,6 +6,11 @@
   color-scheme: dark;
 }
 
+.app-viewport-height {
+  height: 100vh;
+  height: 100dvh;
+}
+
 body {
   margin: 0;
   padding: 0;
@@ -13,6 +18,79 @@ body {
   color: #f1f5f9;
   font-family: 'Noto Sans TC', Inter, -apple-system, BlinkMacSystemFont, sans-serif;
   overflow: hidden;
+}
+
+/* Suppress native WebKit/Chromium search cancel 'x' because Sidebar renders its own accessible clear button */
+input[type='search']::-webkit-search-cancel-button,
+input[type='search']::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* Real micro-animations (replacing unused tailwindcss-animate classes) */
+@keyframes uiFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes uiSlideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dialogAppear {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.ui-fade-in {
+  animation: uiFadeIn 180ms ease-out both;
+}
+
+.ui-slide-down {
+  animation: uiSlideDown 180ms ease-out both;
+}
+
+/* Native <dialog> modal styling & scroll containment (Modern Web Guidance) */
+dialog.native-modal-dialog:modal {
+  overscroll-behavior: contain;
+  animation: dialogAppear 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+dialog.native-modal-dialog::backdrop {
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  animation: uiFadeIn 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-fade-in,
+  .ui-slide-down,
+  dialog.native-modal-dialog:modal,
+  dialog.native-modal-dialog::backdrop,
+  .marker-pulse,
+  .animate-pulse,
+  .animate-ping {
+    animation: none !important;
+  }
 }
 
 /* Custom Scrollbar */
@@ -74,6 +152,19 @@ body {
   color: #38bdf8 !important;
 }
 
+/* Dark/Satellite Map Attribution Glass Styling */
+[data-map-theme='dark'] .leaflet-control-attribution,
+[data-map-theme='satellite'] .leaflet-control-attribution {
+  background: rgba(15, 23, 42, 0.82) !important;
+  color: #94a3b8 !important;
+  backdrop-filter: blur(8px);
+}
+
+[data-map-theme='dark'] .leaflet-control-attribution a,
+[data-map-theme='satellite'] .leaflet-control-attribution a {
+  color: #38bdf8 !important;
+}
+
 .leaflet-popup-content-wrapper {
   background: rgba(17, 24, 39, 0.95) !important;
   backdrop-filter: blur(12px) !important;
@@ -129,27 +220,59 @@ body {
   filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.5));
 }
 
-.meme-marker:hover, .meme-marker.active {
+.meme-marker:hover,
+.meme-marker.active {
   transform: scale(1.22) translateY(-4px);
   z-index: 1000 !important;
+}
+
+/* Custom Marker Cluster Styling (Neon Cyber Glass) */
+.meme-cluster-icon {
+  background: transparent;
+}
+
+.meme-cluster-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 30% 30%, #0ea5e9, #0369a1);
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 13px;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.22), 0 6px 16px rgba(0, 0, 0, 0.55);
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+}
+
+.meme-cluster-badge:hover {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 8px rgba(56, 189, 248, 0.35), 0 8px 20px rgba(0, 0, 0, 0.65);
+}
+
+.meme-cluster-badge.large {
+  width: 46px;
+  height: 46px;
+  font-size: 14px;
+  background: radial-gradient(circle at 30% 30%, #f43f5e, #be123c);
+  box-shadow: 0 0 0 7px rgba(244, 63, 94, 0.25), 0 6px 18px rgba(0, 0, 0, 0.6);
 }
 
 /* Pulse animation */
 @keyframes markerPulse {
   0% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7);
+    filter: drop-shadow(0 0 0 rgba(56, 189, 248, 0.85));
   }
-  70% {
-    transform: scale(1);
-    box-shadow: 0 0 0 12px rgba(56, 189, 248, 0);
+  50% {
+    filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.95));
   }
   100% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0);
+    filter: drop-shadow(0 0 0 rgba(56, 189, 248, 0.85));
   }
 }
 
 .marker-pulse {
-  animation: markerPulse 2.5s infinite;
+  animation: markerPulse 2s infinite;
 }

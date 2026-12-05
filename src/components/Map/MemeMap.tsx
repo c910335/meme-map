@@ -1,13 +1,16 @@
 import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { MarkerClusterGroup } from 'leaflet.markercluster';
 import { MemeItem } from '../../types/meme';
 import { CATEGORIES, getGoogleMapsPlaceUrl, getGoogleMapsDirUrl } from '../../data/memes';
 import { calculateDistanceKm, formatDistance } from '../../utils/geo';
+import { escapeHtml, formatQuote } from '../../utils/html';
 
 interface MemeMapProps {
   memes: MemeItem[];
   selectedMeme: MemeItem | null;
+  selectionSeq?: number;
   onSelectMeme: (meme: MemeItem) => void;
   onOpenModal: (meme: MemeItem) => void;
   tileTheme: 'dark' | 'light' | 'satellite';
@@ -15,34 +18,36 @@ interface MemeMapProps {
   userLocation?: [number, number] | null;
 }
 
-const TILE_CONFIGS: Record<'dark' | 'light' | 'satellite', {
-  url: string;
-  attribution: string;
-  subdomains: string;
-  maxZoom: number;
-  className: string;
-}> = {
+const TILE_CONFIGS: Record<
+  'dark' | 'light' | 'satellite',
+  {
+    url: string;
+    attribution: string;
+    maxZoom: number;
+    className: string;
+  }
+> = {
   dark: {
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 繁中開放圖資',
-    subdomains: 'abc',
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> 繁中開放圖資',
     maxZoom: 19,
-    className: 'tiles-dark'
+    className: 'tiles-dark',
   },
   light: {
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 繁中開放圖資',
-    subdomains: 'abc',
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> 繁中開放圖資',
     maxZoom: 19,
-    className: 'tiles-light'
+    className: 'tiles-light',
   },
   satellite: {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> World Imagery 衛星圖資',
-    subdomains: 'abc',
+    attribution:
+      '&copy; <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a> World Imagery 衛星圖資',
     maxZoom: 18,
-    className: 'tiles-satellite'
-  }
+    className: 'tiles-satellite',
+  },
 };
 
 const getCategoryIconSvg = (cat: string) => {
@@ -61,9 +66,132 @@ const getCategoryIconSvg = (cat: string) => {
   }
 };
 
+const buildPopupHtml = (meme: MemeItem, userLocation?: [number, number] | null): string => {
+  const category = CATEGORIES[meme.category] || CATEGORIES.urban;
+  const placeUrl = escapeHtml(getGoogleMapsPlaceUrl(meme));
+  const dirUrl = escapeHtml(getGoogleMapsDirUrl(meme));
+  const safeId = escapeHtml(meme.id);
+  const safeTitle = escapeHtml(meme.title);
+  const safeQuote = escapeHtml(formatQuote(meme.quotes[0] || ''));
+  const safeDesc = escapeHtml(meme.description);
+  const safeLoc = escapeHtml(`${meme.city}${meme.district} · ${meme.locationName}`);
+  const safeCatLabel = escapeHtml(category.label);
+  const safeYear = escapeHtml(meme.year);
+
+  const distanceBadgeHtml = userLocation
+    ? `<span class="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-cyan-950/80 text-cyan-300 border border-cyan-800/60 shadow-sm ml-auto">
+         <svg class="w-2.5 h-2.5 text-cyan-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+         ${escapeHtml(formatDistance(calculateDistanceKm(userLocation, meme.coordinates)))}
+       </span>`
+    : '';
+
+  return `
+    <div class="p-3.5 max-w-[285px] text-slate-100 font-sans">
+      <div class="flex items-center gap-2 mb-2 pr-7">
+        <span class="inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded-full"
+              style="background: ${escapeHtml(category.bgColor)}; color: ${escapeHtml(category.textColor)}; border: 1px solid ${escapeHtml(category.borderColor)};">
+          ${safeCatLabel}
+        </span>
+        <span class="text-[11px] font-mono text-slate-400 font-medium">${safeYear} 年</span>
+        ${distanceBadgeHtml}
+      </div>
+
+      <h3 class="text-sm font-bold text-white leading-tight mb-1 pr-6">
+        ${safeTitle}
+      </h3>
+
+      <p class="text-[11px] text-amber-300 font-medium italic mb-2 line-clamp-1 border-l-2 border-amber-400/60 pl-1.5 bg-amber-500/10 py-0.5 rounded-r">
+        ${safeQuote}
+      </p>
+
+      <p class="text-xs text-slate-300 leading-snug line-clamp-2 mb-2.5">
+        ${safeDesc}
+      </p>
+
+      <div class="text-[11px] text-slate-400 mb-3 flex items-center gap-1">
+        <svg class="w-3 h-3 text-cyan-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        <span class="truncate">${safeLoc}</span>
+      </div>
+
+      <div class="flex items-center gap-1.5 pt-2 border-t border-slate-700/60">
+        <button
+          id="popup-btn-detail-${safeId}"
+          data-action="open-modal"
+          data-meme-id="${safeId}"
+          type="button"
+          class="flex-1 text-center py-1.5 px-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 active:bg-cyan-500/40 border border-cyan-500/40 text-cyan-300 text-xs font-medium transition-all cursor-pointer active:scale-95"
+        >
+          迷因百科
+        </button>
+        <a
+          href="${placeUrl}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 !text-slate-200 hover:!text-white text-xs font-medium transition-all flex items-center justify-center gap-1"
+          title="在 Google Maps 查看地標位置與街景"
+        >
+          地標
+        </a>
+        <a
+          href="${dirUrl}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 !text-slate-200 hover:!text-white text-xs font-medium transition-all flex items-center justify-center gap-1"
+          title="一鍵以 Google 地圖導航前往"
+        >
+          導航
+        </a>
+      </div>
+    </div>
+  `;
+};
+
+const buildMemeIcon = (meme: MemeItem, active: boolean): L.DivIcon => {
+  const category = CATEGORIES[meme.category] || CATEGORIES.urban;
+  const iconHtml = `
+    <div class="meme-marker ${active ? 'active marker-pulse' : ''}" style="width: 36px; height: 36px;">
+      <div style="
+        background: ${escapeHtml(category.color)};
+        box-shadow: 0 0 16px ${escapeHtml(category.color)}88, inset 0 0 8px rgba(0,0,0,0.3);
+        border: 2px solid #ffffff;
+        width: 36px;
+        height: 36px;
+        border-radius: 50% 50% 50% 0;
+        transform: rotate(-45deg);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      ">
+        <div style="transform: rotate(45deg); color: #0f172a; display: flex; align-items: center; justify-content: center;">
+          ${getCategoryIconSvg(meme.category)}
+        </div>
+      </div>
+    </div>
+  `;
+
+  return L.divIcon({
+    className: 'custom-meme-icon',
+    html: iconHtml,
+    iconSize: [36, 36],
+    iconAnchor: [18, 36],
+    popupAnchor: [0, -36],
+  });
+};
+
+const setMarkerActiveState = (
+  marker: L.Marker | undefined,
+  meme: MemeItem | undefined,
+  active: boolean
+) => {
+  if (!marker || !meme) return;
+  marker.setZIndexOffset(active ? 1000 : 0);
+  marker.setIcon(buildMemeIcon(meme, active));
+};
+
 export const MemeMap: React.FC<MemeMapProps> = ({
   memes,
   selectedMeme,
+  selectionSeq = 0,
   onSelectMeme,
   onOpenModal,
   tileTheme,
@@ -73,15 +201,24 @@ export const MemeMap: React.FC<MemeMapProps> = ({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const tileUrlRef = useRef<string | null>(null);
+  const clusterGroupRef = useRef<MarkerClusterGroup | null>(null);
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
+  const activeMarkerIdRef = useRef<string | null>(null);
   const userMarkerRef = useRef<L.Marker | null>(null);
-  const popupTimeoutRef = useRef<number | null>(null);
+  const moveEndHandlerRef = useRef<(() => void) | null>(null);
+  const onSelectMemeRef = useRef(onSelectMeme);
+  onSelectMemeRef.current = onSelectMeme;
   const onOpenModalRef = useRef(onOpenModal);
   onOpenModalRef.current = onOpenModal;
   const memesRef = useRef(memes);
   memesRef.current = memes;
+  const userLocationRef = useRef(userLocation);
+  userLocationRef.current = userLocation;
+  const selectedMemeIdRef = useRef<string | null>(selectedMeme?.id ?? null);
+  selectedMemeIdRef.current = selectedMeme?.id ?? null;
 
-  // Global event delegation in capture phase to guarantee 迷因百科 buttons always respond immediately
+  // Single delegated event listener in capture phase for Leaflet popup "迷因百科" buttons
   useEffect(() => {
     const handleDetailClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -105,17 +242,15 @@ export const MemeMap: React.FC<MemeMapProps> = ({
     };
   }, []);
 
-  // Initialize Map
+  // Initialize Map & Cluster Group (TileLayer is managed exclusively by tileTheme effect below)
   useEffect(() => {
     if (!mapContainerRef.current) return;
 
-    // Guard against React StrictMode duplicate init on the same DOM element
     const container = mapContainerRef.current as HTMLElement & { _leaflet_id?: number };
     if (container._leaflet_id) {
       delete container._leaflet_id;
     }
 
-    // Taiwan Center: ~23.8, 120.95
     const map = L.map(container, {
       center: [23.85, 120.95],
       zoom: 8,
@@ -125,187 +260,126 @@ export const MemeMap: React.FC<MemeMapProps> = ({
     });
     mapInstanceRef.current = map;
 
-    // Add Zoom Control to bottom-right
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    // Initial Tile Layer
-    const config = TILE_CONFIGS[tileTheme];
-    const tileLayer = L.tileLayer(config.url, {
-      attribution: config.attribution,
-      subdomains: config.subdomains || 'abc',
-      maxZoom: config.maxZoom,
-      className: config.className,
-    }).addTo(map);
+    const clusterGroup = new MarkerClusterGroup({
+      maxClusterRadius: 42,
+      disableClusteringAtZoom: 14,
+      spiderfyOnMaxZoom: true,
+      showCoverageOnHover: false,
+      zoomToBoundsOnClick: true,
+      clusterLabel: (cluster) => `${cluster.getChildCount()} 處迷因地標叢集`,
+      iconCreateFunction: (cluster) => {
+        const count = cluster.getChildCount();
+        const isLarge = count >= 10;
+        return L.divIcon({
+          html: `<div class="meme-cluster-badge ${isLarge ? 'large' : ''}">${count}</div>`,
+          className: 'meme-cluster-icon',
+          iconSize: L.point(isLarge ? 46 : 40, isLarge ? 46 : 40),
+        });
+      },
+    });
+    map.addLayer(clusterGroup as unknown as L.Layer);
+    clusterGroupRef.current = clusterGroup;
 
-    tileLayerRef.current = tileLayer;
-
-    // Cleanup
     return () => {
+      if (moveEndHandlerRef.current) {
+        map.off('moveend', moveEndHandlerRef.current);
+        moveEndHandlerRef.current = null;
+      }
+      clusterGroup.clearLayers();
       map.remove();
       mapInstanceRef.current = null;
       tileLayerRef.current = null;
+      tileUrlRef.current = null;
+      clusterGroupRef.current = null;
     };
   }, []);
 
-  // Update Tile Layer when tileTheme changes
+  // Manage Tile Layer: only recreate when tile URL actually changes (dark <-> light reuses OSM tiles)
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
+
+    const config = TILE_CONFIGS[tileTheme];
+
+    if (tileLayerRef.current && tileUrlRef.current === config.url) {
+      const layerContainer = tileLayerRef.current.getContainer();
+      if (layerContainer) {
+        layerContainer.classList.remove('tiles-dark', 'tiles-light', 'tiles-satellite');
+        layerContainer.classList.add(config.className);
+      }
+      return;
+    }
 
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current);
     }
 
-    const config = TILE_CONFIGS[tileTheme];
     const newTileLayer = L.tileLayer(config.url, {
       attribution: config.attribution,
-      subdomains: config.subdomains || 'abc',
       maxZoom: config.maxZoom,
       className: config.className,
     }).addTo(map);
 
     tileLayerRef.current = newTileLayer;
+    tileUrlRef.current = config.url;
   }, [tileTheme]);
 
-  // Sync Markers with `memes`
+  // Sync Markers ONLY when filtered `memes` set changes (sorting/GPS does not wipe markers or popups)
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (!map) return;
+    const clusterGroup = clusterGroupRef.current;
+    if (!clusterGroup) return;
 
-    // Clear existing markers
-    markersRef.current.forEach((marker) => marker.remove());
+    clusterGroup.clearLayers();
     markersRef.current.clear();
 
-    // Create markers for filtered memes
+    const newMarkers: L.Marker[] = [];
+
     memes.forEach((meme) => {
-      const category = CATEGORIES[meme.category] || CATEGORIES.urban;
-      const isSelected = selectedMeme?.id === meme.id;
+      const isSelected = selectedMemeIdRef.current === meme.id;
 
-      // Custom HTML Marker Icon
-      const iconHtml = `
-        <div class="meme-marker ${isSelected ? 'active marker-pulse' : ''}" style="width: 36px; height: 36px;">
-          <div style="
-            background: ${category.color};
-            box-shadow: 0 0 16px ${category.color}88, inset 0 0 8px rgba(0,0,0,0.3);
-            border: 2px solid #ffffff;
-            width: 36px;
-            height: 36px;
-            border-radius: 50% 50% 50% 0;
-            transform: rotate(-45deg);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-          ">
-            <div style="transform: rotate(45deg); color: #0f172a; display: flex; align-items: center; justify-content: center;">
-              ${getCategoryIconSvg(meme.category)}
-            </div>
-          </div>
-        </div>
-      `;
-
-      const customIcon = L.divIcon({
-        className: 'custom-meme-icon',
-        html: iconHtml,
-        iconSize: [36, 36],
-        iconAnchor: [18, 36],
-        popupAnchor: [0, -36],
+      const marker = L.marker(meme.coordinates, {
+        icon: buildMemeIcon(meme, isSelected),
+        title: meme.title,
+        alt: meme.title,
+        zIndexOffset: isSelected ? 1000 : 0,
       });
 
-      const marker = L.marker(meme.coordinates, { icon: customIcon });
-      const placeUrl = getGoogleMapsPlaceUrl(meme);
-      const dirUrl = getGoogleMapsDirUrl(meme);
-      const distanceBadgeHtml = userLocation
-        ? `<span class="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-cyan-950/80 text-cyan-300 border border-cyan-800/60 shadow-sm ml-auto">
-             <svg class="w-2.5 h-2.5 text-cyan-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
-             ${formatDistance(calculateDistanceKm(userLocation, meme.coordinates))}
-           </span>`
-        : '';
-
-      // Popup Content HTML
-      const popupHtml = `
-        <div class="p-3.5 max-w-[285px] text-slate-100 font-sans">
-          <div class="flex items-center gap-2 mb-2 pr-7">
-            <span class="inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded-full" 
-                  style="background: ${category.bgColor}; color: ${category.color}; border: 1px solid ${category.borderColor};">
-              ${category.label}
-            </span>
-            <span class="text-[11px] font-mono text-slate-400 font-medium">${meme.year} 年</span>
-            ${distanceBadgeHtml}
-          </div>
-
-          <h3 class="text-sm font-bold text-white leading-tight mb-1 pr-6">
-            ${meme.title}
-          </h3>
-
-          <p class="text-[11px] text-amber-300 font-medium italic mb-2 line-clamp-1 border-l-2 border-amber-400/60 pl-1.5 bg-amber-500/10 py-0.5 rounded-r">
-            「${meme.quotes[0]}」
-          </p>
-
-          <p class="text-xs text-slate-300 leading-snug line-clamp-2 mb-2.5">
-            ${meme.description}
-          </p>
-
-          <div class="text-[11px] text-slate-400 mb-3 flex items-center gap-1">
-            <svg class="w-3 h-3 text-cyan-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-            <span class="truncate">${meme.city}${meme.district} · ${meme.locationName}</span>
-          </div>
-
-          <div class="flex items-center gap-1.5 pt-2 border-t border-slate-700/60">
-            <button 
-              id="popup-btn-detail-${meme.id}" 
-              data-action="open-modal"
-              data-meme-id="${meme.id}"
-              type="button"
-              class="flex-1 text-center py-1.5 px-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 active:bg-cyan-500/40 border border-cyan-500/40 text-cyan-300 text-xs font-medium transition-all cursor-pointer active:scale-95"
-            >
-              迷因百科
-            </button>
-            <a 
-              href="${placeUrl}" 
-              target="_blank" 
-              rel="noopener noreferrer"
-              class="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-xs font-medium transition-all flex items-center justify-center gap-1"
-              title="在 Google Maps 查看地標位置與街景"
-            >
-              地標
-            </a>
-            <a 
-              href="${dirUrl}" 
-              target="_blank" 
-              rel="noopener noreferrer"
-              class="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-xs font-medium transition-all flex items-center justify-center gap-1"
-              title="一鍵以 Google 地圖導航前往"
-            >
-              導航
-            </a>
-          </div>
-        </div>
-      `;
-
-      marker.bindPopup(popupHtml, {
+      marker.bindPopup(buildPopupHtml(meme, userLocationRef.current), {
         closeButton: true,
         autoPan: true,
         autoPanPadding: [50, 50],
       });
 
       marker.on('click', () => {
-        onSelectMeme(meme);
+        onSelectMemeRef.current(meme);
       });
-
-      marker.on('popupopen', () => {
-        const btn = document.getElementById(`popup-btn-detail-${meme.id}`);
-        if (btn) {
-          btn.onclick = (e) => {
-            e.stopPropagation();
-            onOpenModal(meme);
-          };
+      marker.on('keypress', (e: L.LeafletKeyboardEvent) => {
+        if (e.originalEvent.key === 'Enter' || e.originalEvent.key === ' ') {
+          if (e.originalEvent.key === ' ') {
+            e.originalEvent.preventDefault();
+          }
+          onSelectMemeRef.current(meme);
         }
       });
 
-      marker.addTo(map);
+      newMarkers.push(marker);
       markersRef.current.set(meme.id, marker);
     });
-  }, [memes, userLocation]);
+
+    clusterGroup.addLayers(newMarkers);
+  }, [memes]);
+
+  // Update Popup distance badges in-place when userLocation changes (without destroying markers/popups)
+  useEffect(() => {
+    memesRef.current.forEach((meme) => {
+      const marker = markersRef.current.get(meme.id);
+      if (marker) {
+        marker.setPopupContent(buildPopupHtml(meme, userLocation));
+      }
+    });
+  }, [userLocation]);
 
   // Manage User Location Marker (Pulsing Radar Dot on Map)
   useEffect(() => {
@@ -337,6 +411,8 @@ export const MemeMap: React.FC<MemeMapProps> = ({
 
     const userMarker = L.marker(userLocation, {
       icon: userIcon,
+      title: '你的目前位置',
+      alt: '你的目前位置',
       zIndexOffset: 1500,
     });
 
@@ -350,10 +426,7 @@ export const MemeMap: React.FC<MemeMapProps> = ({
       </div>
     `;
 
-    userMarker.bindPopup(userPopupHtml, {
-      closeButton: false,
-    });
-
+    userMarker.bindPopup(userPopupHtml, { closeButton: false });
     userMarker.addTo(map);
     userMarkerRef.current = userMarker;
 
@@ -365,45 +438,72 @@ export const MemeMap: React.FC<MemeMapProps> = ({
     };
   }, [userLocation]);
 
-  // Handle selectedMeme pan & popup
+  // Handle selectedMeme highlight, smooth flyTo, and post-moveend popup opening (supports re-selecting same card)
   useEffect(() => {
-    if (popupTimeoutRef.current) {
-      clearTimeout(popupTimeoutRef.current);
-      popupTimeoutRef.current = null;
-    }
-
-    if (!selectedMeme || !mapInstanceRef.current) return;
     const map = mapInstanceRef.current;
-    const marker = markersRef.current.get(selectedMeme.id);
 
-    map.flyTo(selectedMeme.coordinates, 15, {
-      duration: 1.2,
-      easeLinearity: 0.25,
-    });
-
-    // If the marker popup is not already open (e.g. triggered via sidebar or teleport),
-    // open it after the flyTo animation completes.
-    // If the user clicked the marker directly on the map, it is already open; do not re-open,
-    // which would destroy the popup DOM element and lose event state.
-    if (marker && !marker.isPopupOpen()) {
-      popupTimeoutRef.current = window.setTimeout(() => {
-        marker.openPopup();
-      }, 600);
+    if (activeMarkerIdRef.current && activeMarkerIdRef.current !== selectedMeme?.id) {
+      const prevMeme = memesRef.current.find((item) => item.id === activeMarkerIdRef.current);
+      setMarkerActiveState(markersRef.current.get(activeMarkerIdRef.current), prevMeme, false);
     }
-  }, [selectedMeme]);
+
+    if (map && moveEndHandlerRef.current) {
+      map.off('moveend', moveEndHandlerRef.current);
+      moveEndHandlerRef.current = null;
+    }
+
+    if (!selectedMeme || !map) {
+      activeMarkerIdRef.current = null;
+      return;
+    }
+
+    activeMarkerIdRef.current = selectedMeme.id;
+    const marker = markersRef.current.get(selectedMeme.id);
+    setMarkerActiveState(marker, selectedMeme, true);
+
+    const openWhenReady = () => {
+      moveEndHandlerRef.current = null;
+      const targetMarker = markersRef.current.get(selectedMeme.id);
+      if (!targetMarker) return;
+      if (!targetMarker.isPopupOpen()) {
+        targetMarker.openPopup();
+      }
+    };
+
+    const currentCenter = map.getCenter();
+    const distMeters = currentCenter.distanceTo(L.latLng(selectedMeme.coordinates));
+    const alreadyFocused = map.getZoom() >= 15 && distMeters < 30;
+
+    if (alreadyFocused) {
+      openWhenReady();
+    } else {
+      map.closePopup();
+      moveEndHandlerRef.current = openWhenReady;
+      map.once('moveend', openWhenReady);
+      map.flyTo(selectedMeme.coordinates, 15, {
+        duration: 1.0,
+        easeLinearity: 0.25,
+      });
+    }
+  }, [selectedMeme, selectionSeq]);
 
   // Handle Reset View (Full Taiwan Island overview)
   useEffect(() => {
     if (!resetViewTrigger || !mapInstanceRef.current) return;
-    if (popupTimeoutRef.current) {
-      clearTimeout(popupTimeoutRef.current);
-      popupTimeoutRef.current = null;
-    }
     const map = mapInstanceRef.current;
+    if (moveEndHandlerRef.current) {
+      map.off('moveend', moveEndHandlerRef.current);
+      moveEndHandlerRef.current = null;
+    }
+    if (activeMarkerIdRef.current) {
+      const prevMeme = memesRef.current.find((item) => item.id === activeMarkerIdRef.current);
+      setMarkerActiveState(markersRef.current.get(activeMarkerIdRef.current), prevMeme, false);
+      activeMarkerIdRef.current = null;
+    }
     map.closePopup();
     markersRef.current.forEach((m) => m.closePopup());
     map.flyTo([23.85, 120.95], 8, {
-      duration: 1.2,
+      duration: 1.0,
       easeLinearity: 0.25,
     });
   }, [resetViewTrigger]);
@@ -412,8 +512,8 @@ export const MemeMap: React.FC<MemeMapProps> = ({
     <div className="relative w-full h-full overflow-hidden select-none" data-map-theme={tileTheme}>
       <div ref={mapContainerRef} data-map-theme={tileTheme} className="w-full h-full z-10" />
 
-      {/* Floating Map Legend (Bottom Left) */}
-      <div className="absolute bottom-4 left-4 z-20 hidden md:flex flex-col gap-1.5 p-2.5 rounded-xl bg-slate-900/90 backdrop-blur-md border border-slate-800/80 shadow-2xl text-xs text-slate-300 pointer-events-auto">
+      {/* Floating Map Legend (Bottom Left, visible at lg+ to avoid overlapping attribution on narrow tablet map pane) */}
+      <div className="absolute bottom-4 left-4 z-20 hidden lg:flex flex-col gap-1.5 p-2.5 rounded-xl bg-slate-900/90 backdrop-blur-md border border-slate-800/80 shadow-2xl text-xs text-slate-300 pointer-events-auto">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-0.5">
           迷因地標分類
         </span>
