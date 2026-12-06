@@ -86,7 +86,7 @@ const buildPopupHtml = (meme: MemeItem, userLocation?: [number, number] | null):
     : '';
 
   return `
-    <div class="p-3.5 max-w-[285px] text-slate-100 font-sans">
+    <div class="p-3.5 max-w-[min(285px,calc(100vw-36px))] text-slate-100 font-sans">
       <div class="flex items-center gap-2 mb-2 pr-7">
         <span class="inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded-full"
               style="background: ${escapeHtml(category.bgColor)}; color: ${escapeHtml(category.textColor)}; border: 1px solid ${escapeHtml(category.borderColor)};">
@@ -206,7 +206,7 @@ export const MemeMap: React.FC<MemeMapProps> = ({
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
   const activeMarkerIdRef = useRef<string | null>(null);
   const userMarkerRef = useRef<L.Marker | null>(null);
-  const moveEndHandlerRef = useRef<(() => void) | null>(null);
+  const pendingPopupCleanupRef = useRef<(() => void) | null>(null);
   const onSelectMemeRef = useRef(onSelectMeme);
   onSelectMemeRef.current = onSelectMeme;
   const onOpenModalRef = useRef(onOpenModal);
@@ -283,10 +283,8 @@ export const MemeMap: React.FC<MemeMapProps> = ({
     clusterGroupRef.current = clusterGroup;
 
     return () => {
-      if (moveEndHandlerRef.current) {
-        map.off('moveend', moveEndHandlerRef.current);
-        moveEndHandlerRef.current = null;
-      }
+      pendingPopupCleanupRef.current?.();
+      pendingPopupCleanupRef.current = null;
       clusterGroup.clearLayers();
       map.remove();
       mapInstanceRef.current = null;
@@ -349,7 +347,9 @@ export const MemeMap: React.FC<MemeMapProps> = ({
       marker.bindPopup(buildPopupHtml(meme, userLocationRef.current), {
         closeButton: true,
         autoPan: true,
-        autoPanPadding: [50, 50],
+        maxWidth: 288,
+        autoPanPaddingTopLeft: L.point(16, 92),
+        autoPanPaddingBottomRight: L.point(16, 24),
       });
 
       marker.on('click', () => {
@@ -447,10 +447,8 @@ export const MemeMap: React.FC<MemeMapProps> = ({
       setMarkerActiveState(markersRef.current.get(activeMarkerIdRef.current), prevMeme, false);
     }
 
-    if (map && moveEndHandlerRef.current) {
-      map.off('moveend', moveEndHandlerRef.current);
-      moveEndHandlerRef.current = null;
-    }
+    pendingPopupCleanupRef.current?.();
+    pendingPopupCleanupRef.current = null;
 
     if (!selectedMeme || !map) {
       activeMarkerIdRef.current = null;
@@ -462,12 +460,68 @@ export const MemeMap: React.FC<MemeMapProps> = ({
     setMarkerActiveState(marker, selectedMeme, true);
 
     const openWhenReady = () => {
-      moveEndHandlerRef.current = null;
       const targetMarker = markersRef.current.get(selectedMeme.id);
-      if (!targetMarker) return;
-      if (!targetMarker.isPopupOpen()) {
-        targetMarker.openPopup();
+      const clusterGroup = clusterGroupRef.current;
+      if (!targetMarker || activeMarkerIdRef.current !== selectedMeme.id) {
+        pendingPopupCleanupRef.current?.();
+        pendingPopupCleanupRef.current = null;
+        return;
       }
+
+      // Ignore intermediate moveend events (e.g. from window resize or cancelled prior flyTo)
+      const distToTarget = map.getCenter().distanceTo(L.latLng(selectedMeme.coordinates));
+      if (distToTarget > 500 || map.getZoom() < 14) {
+        return;
+      }
+
+      pendingPopupCleanupRef.current?.();
+      pendingPopupCleanupRef.current = null;
+
+      const tryOpen = () => {
+        if (activeMarkerIdRef.current !== selectedMeme.id) return;
+        if (map.hasLayer(targetMarker) && !targetMarker.isPopupOpen()) {
+          targetMarker.openPopup();
+        }
+      };
+
+      if (map.hasLayer(targetMarker)) {
+        tryOpen();
+        return;
+      }
+
+      if (!clusterGroup) return;
+
+      // MarkerClusterGroup may still be finishing its zoom/uncluster animation when flyTo fires moveend
+      const clusterEvents = clusterGroup as unknown as L.Evented;
+      let fallbackTimer: number | null = null;
+      const finishOpen = () => {
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        clusterEvents.off('animationend', finishOpen);
+        pendingPopupCleanupRef.current = null;
+        if (activeMarkerIdRef.current !== selectedMeme.id) return;
+        if (map.hasLayer(targetMarker)) {
+          tryOpen();
+        } else {
+          clusterGroup.zoomToShowLayer(
+            targetMarker as unknown as Parameters<MarkerClusterGroup['zoomToShowLayer']>[0],
+            tryOpen
+          );
+        }
+      };
+
+      clusterEvents.once('animationend', finishOpen);
+      fallbackTimer = window.setTimeout(finishOpen, 350);
+
+      pendingPopupCleanupRef.current = () => {
+        clusterEvents.off('animationend', finishOpen);
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+      };
     };
 
     const currentCenter = map.getCenter();
@@ -477,9 +531,18 @@ export const MemeMap: React.FC<MemeMapProps> = ({
     if (alreadyFocused) {
       openWhenReady();
     } else {
+      const cancelPending = () => {
+        pendingPopupCleanupRef.current?.();
+        pendingPopupCleanupRef.current = null;
+      };
+      map.stop();
       map.closePopup();
-      moveEndHandlerRef.current = openWhenReady;
-      map.once('moveend', openWhenReady);
+      map.on('moveend', openWhenReady);
+      map.once('dragstart', cancelPending);
+      pendingPopupCleanupRef.current = () => {
+        map.off('moveend', openWhenReady);
+        map.off('dragstart', cancelPending);
+      };
       map.flyTo(selectedMeme.coordinates, 15, {
         duration: 1.0,
         easeLinearity: 0.25,
@@ -491,10 +554,8 @@ export const MemeMap: React.FC<MemeMapProps> = ({
   useEffect(() => {
     if (!resetViewTrigger || !mapInstanceRef.current) return;
     const map = mapInstanceRef.current;
-    if (moveEndHandlerRef.current) {
-      map.off('moveend', moveEndHandlerRef.current);
-      moveEndHandlerRef.current = null;
-    }
+    pendingPopupCleanupRef.current?.();
+    pendingPopupCleanupRef.current = null;
     if (activeMarkerIdRef.current) {
       const prevMeme = memesRef.current.find((item) => item.id === activeMarkerIdRef.current);
       setMarkerActiveState(markersRef.current.get(activeMarkerIdRef.current), prevMeme, false);

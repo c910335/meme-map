@@ -181,8 +181,8 @@ export const MemeSidebar: React.FC<MemeSidebarProps> = ({
           </button>
         </div>
 
-        {/* Top Search & Filter Bar */}
-        <div className="p-4 border-b border-slate-800/80 bg-slate-900/60 flex flex-col gap-3 shrink-0">
+        {/* Top Search & Filter Bar (capped on short mobile screens so card list stays readable) */}
+        <div className="p-3 sm:p-4 border-b border-slate-800/80 bg-slate-900/60 flex flex-col gap-2 sm:gap-3 shrink-0 max-h-[45dvh] md:max-h-none overflow-y-auto">
           {/* Search Box */}
           <div className="relative">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
@@ -508,8 +508,11 @@ export const MemeSidebar: React.FC<MemeSidebarProps> = ({
                   </button>
 
                   {/* Footer bar with non-nested sibling "百科詳情" button */}
-                  <div className="flex items-center justify-between px-3.5 py-2 border-t border-slate-800/80 text-xs">
-                    <div className="flex items-center gap-1 text-slate-400 text-[11px] truncate max-w-[210px]">
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-t border-slate-800/80 text-xs">
+                    <div
+                      data-testid="card-location"
+                      className="flex items-center gap-1 text-slate-400 text-[11px] min-w-0 flex-1"
+                    >
                       <MapPin className="w-3 h-3 text-cyan-400 shrink-0" />
                       <span className="truncate">
                         {meme.city}

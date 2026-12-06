@@ -165,6 +165,17 @@ dialog.native-modal-dialog::backdrop {
   color: #38bdf8 !important;
 }
 
+/* Light Map Attribution WCAG AA Contrast Styling */
+[data-map-theme='light'] .leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.92) !important;
+  color: #334155 !important;
+  backdrop-filter: blur(8px);
+}
+
+[data-map-theme='light'] .leaflet-control-attribution a {
+  color: #0369a1 !important;
+}
+
 .leaflet-popup-content-wrapper {
   background: rgba(17, 24, 39, 0.95) !important;
   backdrop-filter: blur(12px) !important;

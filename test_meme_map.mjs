@@ -60,7 +60,7 @@ async function runTest() {
       if (msg.type() === 'error') {
         console.error('❌ [Console Error]:', msg.text());
         errors.push(msg.text());
-      } else if (msg.type() === 'warn') {
+      } else if (msg.type() === 'warning') {
         warnings.push(msg.text());
       }
     });
@@ -301,8 +301,9 @@ async function runTest() {
 
     const desktopToastBox = await page.locator('[data-testid="location-notice"]').boundingBox();
     const searchBoxBounds = await searchInput.boundingBox();
-    if (boxesOverlap(desktopToastBox, searchBoxBounds)) {
-      throw new Error(`Desktop GPS toast overlaps sidebar search box! toast=${JSON.stringify(desktopToastBox)}, search=${JSON.stringify(searchBoxBounds)}`);
+    const headerBoxBounds = await page.locator('header').boundingBox();
+    if (boxesOverlap(desktopToastBox, searchBoxBounds) || boxesOverlap(desktopToastBox, headerBoxBounds)) {
+      throw new Error(`Desktop GPS toast overlaps header or sidebar search box! toast=${JSON.stringify(desktopToastBox)}, header=${JSON.stringify(headerBoxBounds)}, search=${JSON.stringify(searchBoxBounds)}`);
     }
 
     // Switch to popular sort, then clear GPS -> popular sort should be preserved
@@ -372,14 +373,42 @@ async function runTest() {
     }
     console.log(`✅ Mobile GPS Toast centered within 375px viewport (x=${Math.round(toastBox.x)}, w=${Math.round(toastBox.width)})`);
 
-    // Verify 320px narrow mobile header fits all buttons inside viewport without clipping
+    // Verify 320px narrow mobile header, popup containment, and drawer card list visibility
     await mobilePage.setViewportSize({ width: 320, height: 568 });
     await mobilePage.waitForTimeout(150);
     const aboutBtnBox320 = await mobilePage.locator('header button[aria-label="關於本站與朝聖守則"]').boundingBox();
     if (!aboutBtnBox320 || aboutBtnBox320.x + aboutBtnBox320.width > 321) {
       throw new Error(`320px narrow mobile header clipped About button! box=${JSON.stringify(aboutBtnBox320)}`);
     }
-    console.log('✅ Narrow mobile (320px) header buttons fit inside viewport cleanly');
+
+    // Trigger Random Teleport on 320px and verify popup fits inside viewport without right clipping
+    await mobilePage.locator('header button[aria-label="隨機傳送門"]').click();
+    const narrowPopup = mobilePage.locator('.leaflet-popup-content-wrapper');
+    await narrowPopup.waitFor({ state: 'visible', timeout: 5000 });
+    await mobilePage.waitForTimeout(350);
+    const narrowPopupBox = await narrowPopup.boundingBox();
+    if (!narrowPopupBox || narrowPopupBox.x < 0 || narrowPopupBox.x + narrowPopupBox.width > 321) {
+      throw new Error(`320px Leaflet popup clipped horizontally! box=${JSON.stringify(narrowPopupBox)}`);
+    }
+
+    // Open mobile drawer on 320px with GPS + Advanced Filters active -> card list remains readable & footer has gap
+    await mobilePage.locator('button[data-testid="mobile-sidebar-toggle"]').click();
+    await mobilePage.waitForTimeout(350);
+    await mobilePage.locator('aside button:has-text("進階篩選")').click();
+    await mobilePage.waitForTimeout(200);
+    const cardListHeight = await mobilePage.evaluate(() => {
+      const card = document.querySelector('article[data-testid="meme-card"]');
+      return card?.parentElement?.getBoundingClientRect().height ?? 0;
+    });
+    if (cardListHeight < 120) {
+      throw new Error(`320px drawer card list shrunk too small (${Math.round(cardListHeight)}px < 120px)`);
+    }
+    const locBox = await mobilePage.locator('article[data-testid="meme-card"] [data-testid="card-location"]').first().boundingBox();
+    const detailBtnBox = await mobilePage.locator('article[data-testid="meme-card"] button:has-text("百科詳情")').first().boundingBox();
+    if (!locBox || !detailBtnBox || detailBtnBox.x - (locBox.x + locBox.width) < 6) {
+      throw new Error(`Card footer location collides with 百科詳情 button! loc=${JSON.stringify(locBox)}, btn=${JSON.stringify(detailBtnBox)}`);
+    }
+    console.log(`✅ Narrow mobile (320px) header, popup containment, drawer scroll area (${Math.round(cardListHeight)}px), and footer gap verified`);
 
     await mobileCtx.close();
   } catch (err) {

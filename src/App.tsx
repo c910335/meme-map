@@ -63,7 +63,7 @@ export const App: React.FC = () => {
       if (found) {
         focusMeme(found);
         setModalMeme(found);
-      } else if (!window.location.hash) {
+      } else {
         setModalMeme(null);
       }
     };
@@ -96,7 +96,9 @@ export const App: React.FC = () => {
       setSelectedCategory('all');
       setSelectedRegion('all');
       handleCloseModal();
-      setIsSidebarOpen(true);
+      if (window.innerWidth < 768) {
+        setIsSidebarOpen(true);
+      }
     },
     [handleCloseModal]
   );
@@ -283,42 +285,6 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex flex-col w-screen app-viewport-height overflow-hidden bg-[#0B0F17] relative">
-      {/* Floating GPS Status Toast Notification (Centered over map stage on md+, full viewport on mobile) */}
-      {locationNotice && (
-        <div className="absolute top-16 inset-x-0 md:left-[380px] lg:left-[420px] z-50 flex justify-center px-3 pointer-events-none">
-          <div
-            role="status"
-            aria-live="polite"
-            data-testid="location-notice"
-            className={`pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md border shadow-2xl text-xs md:text-sm ui-slide-down max-w-full ${
-              locationNotice.type === 'error'
-                ? 'border-rose-500/50 text-rose-200 shadow-rose-950/30'
-                : locationNotice.type === 'success'
-                ? 'border-cyan-500/50 text-cyan-200 shadow-cyan-950/30'
-                : 'border-slate-700 text-slate-200 shadow-slate-950/30'
-            }`}
-          >
-            {locationNotice.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            ) : locationNotice.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
-            ) : (
-              <Radar className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
-            )}
-            <span className="font-medium break-words">{locationNotice.message}</span>
-            <button
-              type="button"
-              onClick={() => setLocationNotice(null)}
-              className="ml-1 text-slate-400 hover:text-white p-0.5 cursor-pointer shrink-0"
-              title="關閉提示"
-              aria-label="關閉定位提示"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Top Navbar */}
       <Header
         totalCount={MEMES_DATA.length}
@@ -365,6 +331,42 @@ export const App: React.FC = () => {
 
         {/* Leaflet Map Stage */}
         <main className="flex-1 h-full relative overflow-hidden">
+          {/* Floating GPS Status Toast Notification (Centered inside map stage, below header & mobile drawer backdrop z-30) */}
+          {locationNotice && (
+            <div className="absolute top-3 inset-x-0 z-[25] flex justify-center px-3 pointer-events-none">
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="location-notice"
+                className={`pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-slate-900/95 backdrop-blur-md border shadow-2xl text-xs md:text-sm ui-slide-down max-w-full ${
+                  locationNotice.type === 'error'
+                    ? 'border-rose-500/50 text-rose-200 shadow-rose-950/30'
+                    : locationNotice.type === 'success'
+                    ? 'border-cyan-500/50 text-cyan-200 shadow-cyan-950/30'
+                    : 'border-slate-700 text-slate-200 shadow-slate-950/30'
+                }`}
+              >
+                {locationNotice.type === 'error' ? (
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                ) : locationNotice.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-cyan-400 shrink-0" />
+                ) : (
+                  <Radar className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+                )}
+                <span className="font-medium break-words">{locationNotice.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setLocationNotice(null)}
+                  className="ml-1 text-slate-400 hover:text-white p-0.5 cursor-pointer shrink-0"
+                  title="關閉提示"
+                  aria-label="關閉定位提示"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <MemeMap
             memes={filteredMemes}
             selectedMeme={selectedMeme}
